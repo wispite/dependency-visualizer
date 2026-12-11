@@ -4,6 +4,37 @@ import re
 from pathlib import Path
 
 
+PACKAGE_PATTERN = re.compile(r"[A-Z]+")
+
+
+def _validate_package_name(package):
+    if not isinstance(package, str) or not PACKAGE_PATTERN.fullmatch(package):
+        raise ValueError(
+            f"Invalid package name: {package}. "
+            "Use uppercase Latin letters."
+        )
+
+
+def _validate_dependencies(package, dependencies):
+    if not isinstance(dependencies, list):
+        raise ValueError(
+            f"Dependencies of package {package} must be a list"
+        )
+
+    for dependency in dependencies:
+        _validate_package_name(dependency)
+
+
+def _validate_repository_references(repository):
+    for package, dependencies in repository.items():
+        for dependency in dependencies:
+            if dependency not in repository:
+                raise ValueError(
+                    f"Package {dependency} is referenced by {package}, "
+                    "but is not described in the repository"
+                )
+
+
 def load_test_repository(file_path):
     path = Path(file_path)
 
@@ -14,95 +45,79 @@ def load_test_repository(file_path):
         raise ValueError("Test repository must contain a JSON object")
 
     for package, dependencies in repository.items():
-        if not isinstance(package, str) or not re.fullmatch(
-            r"[A-Z]+", package
-        ):
-            raise ValueError(
-                f"Invalid package name: {package}. "
-                "Use uppercase Latin letters."
-            )
+        _validate_package_name(package)
+        _validate_dependencies(package, dependencies)
 
-        if not isinstance(dependencies, list):
-            raise ValueError(
-                f"Dependencies of package {package} must be a list"
-            )
-
-        for dependency in dependencies:
-            if not isinstance(dependency, str) or not re.fullmatch(
-                r"[A-Z]+", dependency
-            ):
-                raise ValueError(
-                    f"Invalid dependency name in package {package}"
-                )
-
-    for package, dependencies in repository.items():
-        for dependency in dependencies:
-            if dependency not in repository:
-                raise ValueError(
-                    f"Package {dependency} is referenced by {package}, "
-                    "but is not described in the repository"
-                )
-
+    _validate_repository_references(repository)
     return repository
 
 
-def build_dependency_graph(root_package, get_dependencies):
+def _record_cycle(dependency, stack, cycles):
+    current_path = [package for package, _ in stack]
+    cycle_start = current_path.index(dependency)
+    cycles.append(current_path[cycle_start:] + [dependency])
 
-    graph = {}
-    visited = set()
-    active = set()
+
+def _process_dependency(
+    dependency,
+    current_package,
+    graph,
+    visited,
+    active,
+    stack,
+    get_dependencies,
+    cycles
+):
+    graph[current_package].append(dependency)
+
+    if dependency in active:
+        _record_cycle(dependency, stack, cycles)
+        return
+
+    if dependency in visited:
+        return
+
+    visited.add(dependency)
+    active.add(dependency)
+    graph[dependency] = []
+
+    stack.append((dependency, iter(get_dependencies(dependency))))
+
+
+def build_dependency_graph(root_package, get_dependencies):
+    graph = {root_package: []}
+    visited = {root_package}
+    active = {root_package}
     cycles = []
 
-    visited.add(root_package)
-    active.add(root_package)
-    graph[root_package] = []
-
-    stack = [
-        (root_package, iter(get_dependencies(root_package)))
-    ]
+    stack = [(root_package, iter(get_dependencies(root_package)))]
 
     while stack:
         current_package, dependencies_iterator = stack[-1]
 
         try:
             dependency = next(dependencies_iterator)
-
         except StopIteration:
             active.remove(current_package)
             stack.pop()
             continue
 
-        graph[current_package].append(dependency)
-
-        if dependency in active:
-            current_path = [
-                package for package, _ in stack
-            ]
-
-            cycle_start = current_path.index(dependency)
-            cycle = current_path[cycle_start:] + [dependency]
-
-            cycles.append(cycle)
-            continue
-
-        if dependency not in visited:
-            visited.add(dependency)
-            active.add(dependency)
-
-            graph[dependency] = []
-
-            stack.append(
-                (dependency, iter(get_dependencies(dependency)))
-            )
+        _process_dependency(
+            dependency,
+            current_package,
+            graph,
+            visited,
+            active,
+            stack,
+            get_dependencies,
+            cycles
+        )
 
     return graph, cycles
 
 
 def build_reverse_graph(repository):
-
-    reverse_graph = {
-        package: [] for package in repository
-    }
+    reverse_graph = {package: [] for package in repository}
 
     for package, dependencies in repository.items():
         for dependency in dependencies:
@@ -112,16 +127,13 @@ def build_reverse_graph(repository):
 
 
 def find_reverse_dependencies(root_package, reverse_graph):
-
     graph, cycles = build_dependency_graph(
         root_package,
         lambda package: reverse_graph[package]
     )
 
-    reverse_dependencies = []
-
-    for package in graph:
-        if package != root_package:
-            reverse_dependencies.append(package)
+    reverse_dependencies = [
+        package for package in graph if package != root_package
+    ]
 
     return reverse_dependencies, cycles
