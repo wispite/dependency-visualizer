@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.error import URLError, HTTPError
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as et
 
 from nuget import get_direct_dependencies
 
@@ -113,7 +113,7 @@ def main():
         print("\nDependency retrieval completed successfully!")
 
     except (ValueError, URLError, TimeoutError, OSError,
-            ET.ParseError) as error:
+            et.ParseError) as error:
         print(f"\nError: {error}")
         raise SystemExit(1)
 

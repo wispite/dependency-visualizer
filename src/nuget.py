@@ -1,7 +1,8 @@
+
 import json
 import urllib.error
 import urllib.request
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as et
 from urllib.parse import quote
 
 
@@ -27,6 +28,60 @@ def get_package_base_address(repository_url):
     raise ValueError("NuGet repository does not provide PackageBaseAddress")
 
 
+def find_child(element, name):
+    for child in element:
+        if child.tag.split("}")[-1] == name:
+            return child
+    return None
+
+
+def get_dependency(element, framework):
+    dependency_id = element.get("id")
+
+    if not dependency_id:
+        return None
+
+    return {
+        "id": dependency_id,
+        "version": element.get("version", "Not specified"),
+        "framework": framework
+    }
+
+
+def parse_dependency_group(group):
+    framework = group.get("targetFramework", "All")
+    dependencies = []
+
+    for element in group:
+        if element.tag.split("}")[-1] != "dependency":
+            continue
+
+        dependency = get_dependency(element, framework)
+
+        if dependency:
+            dependencies.append(dependency)
+
+    return dependencies
+
+
+def parse_dependencies(dependencies_element):
+    dependencies = []
+
+    for element in dependencies_element:
+        tag_name = element.tag.split("}")[-1]
+
+        if tag_name == "dependency":
+            dependency = get_dependency(element, "All")
+
+            if dependency:
+                dependencies.append(dependency)
+
+        elif tag_name == "group":
+            dependencies.extend(parse_dependency_group(element))
+
+    return dependencies
+
+
 def get_direct_dependencies(repository_url, package_id, version):
     base_address = get_package_base_address(repository_url)
 
@@ -42,15 +97,7 @@ def get_direct_dependencies(repository_url, package_id, version):
         f"{package_name}.nuspec"
     )
 
-    nuspec_content = download_text(nuspec_url)
-    root = ET.fromstring(nuspec_content)
-
-    def find_child(element, name):
-        for child in element:
-            if child.tag.split("}")[-1] == name:
-                return child
-        return None
-
+    root = et.fromstring(download_text(nuspec_url))
     metadata = find_child(root, "metadata")
 
     if metadata is None:
@@ -61,40 +108,4 @@ def get_direct_dependencies(repository_url, package_id, version):
     if dependencies_element is None:
         return []
 
-    dependencies = []
-
-    for element in dependencies_element:
-        tag_name = element.tag.split("}")[-1]
-
-        if tag_name == "dependency":
-            dependency_id = element.get("id")
-            dependency_version = element.get("version", "Not specified")
-
-            if dependency_id:
-                dependencies.append({
-                    "id": dependency_id,
-                    "version": dependency_version,
-                    "framework": "All"
-                })
-
-        elif tag_name == "group":
-            framework = element.get("targetFramework", "All")
-
-            for dependency in element:
-                if dependency.tag.split("}")[-1] != "dependency":
-                    continue
-
-                dependency_id = dependency.get("id")
-                dependency_version = dependency.get(
-                    "version",
-                    "Not specified"
-                )
-
-                if dependency_id:
-                    dependencies.append({
-                        "id": dependency_id,
-                        "version": dependency_version,
-                        "framework": framework
-                    })
-
-    return dependencies
+    return parse_dependencies(dependencies_element)
