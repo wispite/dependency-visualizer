@@ -5,20 +5,43 @@ import webbrowser
 from pathlib import Path
 
 
-def generate_graphviz(
-        graph,
-        cycles=None,
-        output_name="dependency-graph",
-        open_browser=False
-):
-    if cycles is None:
-        cycles = []
+def _escape_dot(value):
+    return value.replace("\\", "\\\\").replace('"', '\\"')
 
-    cycle_nodes = set()
 
-    for cycle in cycles:
-        for package in cycle:
-            cycle_nodes.add(package)
+def _collect_cycle_nodes(cycles):
+    return {package for cycle in cycles for package in cycle}
+
+
+def _build_node_lines(graph, cycle_nodes):
+    lines = []
+
+    for package in graph:
+        escaped = _escape_dot(package)
+
+        if package in cycle_nodes:
+            lines.append(f'    "{escaped}" [fillcolor=lightcoral];')
+        else:
+            lines.append(f'    "{escaped}";')
+
+    return lines
+
+
+def _build_edge_lines(graph):
+    lines = []
+
+    for package, dependencies in graph.items():
+        source = _escape_dot(package)
+
+        for dependency in dependencies:
+            target = _escape_dot(dependency)
+            lines.append(f'    "{source}" -> "{target}";')
+
+    return lines
+
+
+def _build_dot_description(graph, cycles):
+    cycle_nodes = _collect_cycle_nodes(cycles)
 
     lines = [
         "digraph DependencyGraph {",
@@ -26,65 +49,60 @@ def generate_graphviz(
         '    node [shape=box, style="rounded,filled", '
         'fillcolor=lightblue, fontname="Arial", fontsize=10];',
         '    edge [color=gray50, arrowsize=0.7];',
-        ""
+        "",
     ]
 
-    for package in graph:
-        escaped_package = package.replace("\\", "\\\\").replace('"', '\\"')
-
-        if package in cycle_nodes:
-            lines.append(
-                f'    "{escaped_package}" [fillcolor=lightcoral];'
-            )
-        else:
-            lines.append(f'    "{escaped_package}";')
-
+    lines.extend(_build_node_lines(graph, cycle_nodes))
     lines.append("")
-
-    for package, dependencies in graph.items():
-        source = package.replace("\\", "\\\\").replace('"', '\\"')
-
-        for dependency in dependencies:
-            target = dependency.replace("\\", "\\\\").replace('"', '\\"')
-
-            lines.append(f'    "{source}" -> "{target}";')
-
+    lines.extend(_build_edge_lines(graph))
     lines.append("}")
 
-    dot_description = "\n".join(lines)
+    return "\n".join(lines)
 
+
+def _get_output_paths(output_name):
     project_dir = Path(__file__).resolve().parent.parent
     output_dir = project_dir / "visualizations"
     output_dir.mkdir(exist_ok=True)
 
-    dot_path = output_dir / f"{output_name}.dot"
-    svg_path = output_dir / f"{output_name}.svg"
+    return (
+        output_dir / f"{output_name}.dot",
+        output_dir / f"{output_name}.svg",
+    )
 
 
-    dot_path.write_text(dot_description, encoding="utf-8")
-
-    print(f"\nDOT file saved: {dot_path}")
-
+def _render_svg(dot_path, svg_path):
     dot_executable = shutil.which("dot")
 
     if dot_executable is None:
         print("Graphviz is not installed or not found in PATH.")
-        return dot_description
+        return False
 
-    # Генерация SVG
     subprocess.run(
-        [
-            dot_executable,
-            "-Tsvg",
-            str(dot_path),
-            "-o",
-            str(svg_path)
-        ],
-        check=True
+        [dot_executable, "-Tsvg", str(dot_path), "-o", str(svg_path)],
+        check=True,
     )
-
     print(f"SVG visualization saved: {svg_path}")
-    if open_browser:
+    return True
+
+
+def generate_graphviz(
+    graph,
+    cycles=None,
+    output_name="dependency-graph",
+    open_browser=False,
+):
+    """Create DOT and SVG dependency graph files."""
+    if cycles is None:
+        cycles = []
+
+    dot_description = _build_dot_description(graph, cycles)
+    dot_path, svg_path = _get_output_paths(output_name)
+    dot_path.write_text(dot_description, encoding="utf-8")
+
+    print(f"\nDOT file saved: {dot_path}")
+
+    if _render_svg(dot_path, svg_path) and open_browser:
         webbrowser.open(svg_path.resolve().as_uri())
         print("Visualization opened in browser.")
 

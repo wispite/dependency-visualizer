@@ -1,6 +1,9 @@
-from main import build_remote_graph
+
 from pathlib import Path
+import shutil
 import subprocess
+
+from main import build_remote_graph
 
 
 REPOSITORY_URL = "https://api.nuget.org/v3/index.json"
@@ -23,75 +26,77 @@ def escape_label(value):
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def main():
-    lines = [
+def _graph_header():
+    return [
         "digraph AllPackageDependencies {",
         '    graph [rankdir="LR", compound=true, overlap=false, '
         'splines=true, nodesep=0.25, ranksep=0.7];',
         '    node [shape=box, style="rounded,filled", '
         'fillcolor=lightblue, fontname="Arial", fontsize=9];',
         '    edge [color=gray50, arrowsize=0.6];',
-        ""
+        "",
     ]
 
-    successful = 0
 
-    for index, (package, version) in enumerate(PACKAGES):
-        print(f"\n[{index + 1}/{len(PACKAGES)}] Загружаем {package} {version}...")
+def _append_nodes(lines, graph, prefix, package):
+    for node in graph:
+        node_id = prefix + node.lower()
+        label = escape_label(node)
 
-        try:
-            graph, cycles, resolved_versions = build_remote_graph(
-                REPOSITORY_URL,
-                package,
-                version
-            )
-
-            prefix = f"p{index}_"
-
-            lines.append(f"    subgraph cluster_{index} {{")
-            lines.append('        style="rounded";')
-            lines.append('        color=gray60;')
+        if node.lower() == package.lower():
             lines.append(
-                f'        label="{escape_label(package)} {version}";'
+                f'        "{node_id}" [label="{label}", fillcolor=gold];'
             )
+        else:
+            lines.append(f'        "{node_id}" [label="{label}"];')
 
-            for node in graph:
-                node_id = prefix + node.lower()
-                label = escape_label(node)
 
-                if node.lower() == package.lower():
-                    lines.append(
-                        f'        "{node_id}" [label="{label}", '
-                        'fillcolor=gold];'
-                    )
-                else:
-                    lines.append(
-                        f'        "{node_id}" [label="{label}"];'
-                    )
+def _append_edges(lines, graph, prefix):
+    for node, dependencies in graph.items():
+        source = prefix + node.lower()
 
-            for node, dependencies in graph.items():
-                source = prefix + node.lower()
+        for dependency in dependencies:
+            target = prefix + dependency.lower()
+            lines.append(f'        "{source}" -> "{target}";')
 
-                for dependency in dependencies:
-                    target = prefix + dependency.lower()
-                    lines.append(f'        "{source}" -> "{target}";')
 
-            lines.append("    }")
-            lines.append("")
+def _append_package_cluster(lines, index, package, version, graph):
+    lines.extend([
+        f"    subgraph cluster_{index} {{",
+        '        style="rounded";',
+        '        color=gray60;',
+        f'        label="{escape_label(package)} {version}";',
+    ])
 
-            successful += 1
-            print(
-                f"Готово: {len(graph)} узлов, "
-                f"{sum(len(v) for v in graph.values())} связей"
-            )
+    prefix = f"p{index}_"
+    _append_nodes(lines, graph, prefix, package)
+    _append_edges(lines, graph, prefix)
+    lines.extend(["    }", ""])
 
-        except Exception as error:
-            print(f"Не удалось обработать {package}: {error}")
 
-    lines.append("}")
+def _process_package(lines, index, package, version):
+    print(f"\n[{index + 1}/{len(PACKAGES)}] Loading {package} {version}...")
 
+    try:
+        graph, _cycles, _resolved = build_remote_graph(
+            REPOSITORY_URL,
+            package,
+            version,
+        )
+        _append_package_cluster(lines, index, package, version, graph)
+
+        edge_count = sum(len(deps) for deps in graph.values())
+        print(f"Done: {len(graph)} nodes, {edge_count} edges")
+        return True
+
+    except Exception as error:
+        print(f"Could not process {package}: {error}")
+        return False
+
+
+def _render_graph(lines, successful):
     if successful == 0:
-        print("\nНе удалось построить ни одного графа.")
+        print("\nNo package graphs were generated.")
         return
 
     output_dir = Path("visualizations")
@@ -99,19 +104,36 @@ def main():
 
     dot_path = output_dir / "all-packages.dot"
     svg_path = output_dir / "all-packages.svg"
-
     dot_path.write_text("\n".join(lines), encoding="utf-8")
 
+    dot_executable = shutil.which("dot")
+    if dot_executable is None:
+        print("Graphviz not found. DOT file saved:", dot_path)
+        return
+
     subprocess.run(
-        ["dot", "-Tsvg", str(dot_path), "-o", str(svg_path)],
-        check=True
+        [dot_executable, "-Tsvg", str(dot_path), "-o", str(svg_path)],
+        check=True,
     )
 
     print("\n===================================")
-    print(f"Успешно обработано пакетов: {successful}")
-    print(f"DOT-файл: {dot_path}")
-    print(f"Общий холст: {svg_path}")
+    print(f"Successfully processed packages: {successful}")
+    print(f"DOT file: {dot_path}")
+    print(f"Combined graph: {svg_path}")
     print("===================================")
+
+
+def main():
+    """Build and render dependency graphs for configured packages."""
+    lines = _graph_header()
+    successful = 0
+
+    for index, (package, version) in enumerate(PACKAGES):
+        if _process_package(lines, index, package, version):
+            successful += 1
+
+    lines.append("}")
+    _render_graph(lines, successful)
 
 
 if __name__ == "__main__":
