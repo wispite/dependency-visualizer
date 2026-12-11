@@ -37,11 +37,12 @@ def parse_arguments():
     return parser.parse_args()
 
 
+
 def validate_arguments(args):
+    """Validate package, version, repository URL or test file path."""
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.package):
         raise ValueError("Invalid package name")
 
-    # Check package version
     if not re.fullmatch(
         r"\d+(?:\.\d+)*(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?",
         args.version
@@ -62,6 +63,7 @@ def validate_arguments(args):
 
         if not repository_path.is_file():
             raise ValueError("Test repository path must point to a file")
+
 
 
 def main():
