@@ -2,6 +2,7 @@
 import json
 import re
 from pathlib import Path
+from dataclasses import dataclass
 
 
 PACKAGE_PATTERN = re.compile(r"[A-Z]+")
@@ -51,6 +52,14 @@ def load_test_repository(file_path):
     _validate_repository_references(repository)
     return repository
 
+@dataclass
+class GraphState:
+    graph: dict
+    visited: set
+    active: set
+    stack: list
+    cycles: list
+    get_dependencies: object
 
 def _record_cycle(dependency, stack, cycles):
     current_path = [package for package, _ in stack]
@@ -58,31 +67,23 @@ def _record_cycle(dependency, stack, cycles):
     cycles.append(current_path[cycle_start:] + [dependency])
 
 
-def _process_dependency(
-    dependency,
-    current_package,
-    graph,
-    visited,
-    active,
-    stack,
-    get_dependencies,
-    cycles
-):
-    graph[current_package].append(dependency)
+def _process_dependency(dependency, current_package, state):
+    state.graph[current_package].append(dependency)
 
-    if dependency in active:
-        _record_cycle(dependency, stack, cycles)
+    if dependency in state.active:
+        _record_cycle(dependency, state.stack, state.cycles)
         return
 
-    if dependency in visited:
+    if dependency in state.visited:
         return
 
-    visited.add(dependency)
-    active.add(dependency)
-    graph[dependency] = []
+    state.visited.add(dependency)
+    state.active.add(dependency)
+    state.graph[dependency] = []
 
-    stack.append((dependency, iter(get_dependencies(dependency))))
-
+    state.stack.append(
+        (dependency, iter(state.get_dependencies(dependency)))
+    )
 
 def build_dependency_graph(root_package, get_dependencies):
     graph = {root_package: []}
@@ -91,6 +92,15 @@ def build_dependency_graph(root_package, get_dependencies):
     cycles = []
 
     stack = [(root_package, iter(get_dependencies(root_package)))]
+
+    state = GraphState(
+        graph=graph,
+        visited=visited,
+        active=active,
+        stack=stack,
+        cycles=cycles,
+        get_dependencies=get_dependencies
+    )
 
     while stack:
         current_package, dependencies_iterator = stack[-1]
@@ -102,19 +112,9 @@ def build_dependency_graph(root_package, get_dependencies):
             stack.pop()
             continue
 
-        _process_dependency(
-            dependency,
-            current_package,
-            graph,
-            visited,
-            active,
-            stack,
-            get_dependencies,
-            cycles
-        )
+        _process_dependency(dependency, current_package, state)
 
     return graph, cycles
-
 
 def build_reverse_graph(repository):
     reverse_graph = {package: [] for package in repository}

@@ -3,7 +3,8 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.error import URLError
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as et
+
 
 from nuget import (
     get_direct_dependencies,
@@ -104,14 +105,7 @@ def print_cycles(cycles):
     for index, cycle in enumerate(cycles, start=1):
         print(f"{index}. {' -> '.join(cycle)}")
 
-
-def build_remote_graph(repository_url, root_package, root_version):
-    base_address = get_package_base_address(repository_url)
-
-    resolved_versions = {
-        root_package.lower(): root_version
-    }
-
+def create_dependency_loader(repository_url, base_address, resolved_versions):
     def get_dependencies(package):
         package_key = package.lower()
         package_version = resolved_versions[package_key]
@@ -127,21 +121,34 @@ def build_remote_graph(repository_url, root_package, root_version):
         for dependency in dependencies:
             dependency_id = dependency["id"]
             dependency_key = dependency_id.lower()
-            version_range = dependency["version"]
 
             if dependency_key not in resolved_versions:
                 resolved_versions[dependency_key] = (
                     resolve_dependency_version(
                         base_address,
                         dependency_id,
-                        version_range
+                        dependency["version"]
                     )
                 )
 
-            if dependency_key not in unique_dependencies:
-                unique_dependencies[dependency_key] = dependency_id
+            unique_dependencies.setdefault(
+                dependency_key,
+                dependency_id
+            )
 
         return list(unique_dependencies.values())
+
+    return get_dependencies
+
+def build_remote_graph(repository_url, root_package, root_version):
+    base_address = get_package_base_address(repository_url)
+    resolved_versions = {root_package.lower(): root_version}
+
+    get_dependencies = create_dependency_loader(
+        repository_url,
+        base_address,
+        resolved_versions
+    )
 
     graph, cycles = build_dependency_graph(
         root_package,
@@ -150,87 +157,100 @@ def build_remote_graph(repository_url, root_package, root_version):
 
     return graph, cycles, resolved_versions
 
+def print_configuration(args):
+    print("\n=== Dependency Visualizer ===\n")
+    print(f"Package:     {args.package}")
+    print(f"Repository:  {args.repository}")
+    print(f"Mode:        {args.mode}")
+    print(f"Version:     {args.version}")
+
+
+def build_test_graph(repository_path, package):
+    repository = load_test_repository(repository_path)
+
+    if package not in repository:
+        raise ValueError(
+            f"Package {package} not found in test repository"
+        )
+
+    print("\nBuilding dependency graph...")
+
+    graph, cycles = build_dependency_graph(
+        package,
+        lambda name: repository[name]
+    )
+
+    return repository, graph, cycles
+
+
+def print_resolved_versions(resolved_versions):
+    print("=== Resolved Package Versions ===")
+
+    for package, version in resolved_versions.items():
+        print(f"{package}: {version}")
+
+
+def print_reverse_dependencies(package, repository):
+    reverse_graph = build_reverse_graph(repository)
+
+    dependencies, cycles = find_reverse_dependencies(
+        package,
+        reverse_graph
+    )
+
+    print("\n=== Reverse Dependencies ===\n")
+
+    if dependencies:
+        for index, name in enumerate(dependencies, start=1):
+            print(f"{index}. {name}")
+    else:
+        print("No reverse dependencies found.")
+
+    if cycles:
+        print("\nCycles in reverse graph:")
+
+        for index, cycle in enumerate(cycles, start=1):
+            print(f"{index}. {' -> '.join(cycle)}")
 
 def main():
     try:
         args = parse_arguments()
         validate_arguments(args)
+        print_configuration(args)
 
-        print("\n=== Dependency Visualizer ===\n")
-        print(f"Package:     {args.package}")
-        print(f"Repository:  {args.repository}")
-        print(f"Mode:        {args.mode}")
-        print(f"Version:     {args.version}")
+        repository = None
 
         if args.mode == "test":
-            repository = load_test_repository(args.repository)
-
-            if args.package not in repository:
-                raise ValueError(
-                    f"Package {args.package} not found in test repository"
-                )
-
-            print("\nBuilding dependency graph...")
-
-            graph, cycles = build_dependency_graph(
-                args.package,
-                lambda package: repository[package]
+            repository, graph, cycles = build_test_graph(
+                args.repository,
+                args.package
             )
-
         else:
             print("\nDownloading dependencies and building graph...")
             print("This may take some time...\n")
 
-            graph, cycles, resolved_versions = build_remote_graph(
+            graph, cycles, versions = build_remote_graph(
                 args.repository,
                 args.package,
                 args.version
             )
 
-            print("=== Resolved Package Versions ===")
-
-            for package, version in resolved_versions.items():
-                print(f"{package}: {version}")
+            print_resolved_versions(versions)
 
         print_graph(graph)
         print_cycles(cycles)
 
-        if args.mode == "test":
-            reverse_graph = build_reverse_graph(repository)
-
-            reverse_dependencies, reverse_cycles = (
-                find_reverse_dependencies(
-                    args.package,
-                    reverse_graph
-                )
-            )
-
-            print("\n=== Reverse Dependencies ===\n")
-
-            if reverse_dependencies:
-                for index, package in enumerate(
-                        reverse_dependencies, start=1
-                ):
-                    print(f"{index}. {package}")
-            else:
-                print("No reverse dependencies found.")
-
-            if reverse_cycles:
-                print("\nCycles in reverse graph:")
-
-                for index, cycle in enumerate(
-                        reverse_cycles, start=1
-                ):
-                    print(f"{index}. {' -> '.join(cycle)}")
+        if repository is not None:
+            print_reverse_dependencies(args.package, repository)
 
         print("\nOperation completed successfully!")
 
     except (
-            ValueError,
-            URLError,
-            TimeoutError,
-            OSError,
-            ET.ParseError
+        ValueError,
+        URLError,
+        TimeoutError,
+        OSError,
+        et.ParseError
     ) as error:
         print(f"\nError: {error}")
         raise SystemExit(1)
