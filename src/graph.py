@@ -46,16 +46,19 @@ def load_test_repository(file_path):
     return repository
 
 
+def find_cycle(stack, dependency):
+    current_path = [package for package, _ in stack]
+    cycle_start = current_path.index(dependency)
+    return current_path[cycle_start:] + [dependency]
+
+
+
+
 def build_dependency_graph(root_package, get_dependencies):
-
-    graph = {}
-    visited = set()
-    active = set()
+    graph = {root_package: []}
+    visited = {root_package}
+    active = {root_package}
     cycles = []
-
-    visited.add(root_package)
-    active.add(root_package)
-    graph[root_package] = []
 
     stack = [
         (root_package, iter(get_dependencies(root_package)))
@@ -66,7 +69,6 @@ def build_dependency_graph(root_package, get_dependencies):
 
         try:
             dependency = next(dependencies_iterator)
-
         except StopIteration:
             active.remove(current_package)
             stack.pop()
@@ -75,24 +77,18 @@ def build_dependency_graph(root_package, get_dependencies):
         graph[current_package].append(dependency)
 
         if dependency in active:
-            current_path = [
-                package for package, _ in stack
-            ]
-
-            cycle_start = current_path.index(dependency)
-            cycle = current_path[cycle_start:] + [dependency]
-
-            cycles.append(cycle)
+            cycles.append(find_cycle(stack, dependency))
             continue
 
-        if dependency not in visited:
-            visited.add(dependency)
-            active.add(dependency)
+        if dependency in visited:
+            continue
 
-            graph[dependency] = []
+        visited.add(dependency)
+        active.add(dependency)
+        graph[dependency] = []
 
-            stack.append(
-                (dependency, iter(get_dependencies(dependency)))
-            )
+        stack.append(
+            (dependency, iter(get_dependencies(dependency)))
+        )
 
     return graph, cycles

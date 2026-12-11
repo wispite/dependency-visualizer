@@ -1,7 +1,7 @@
 import json
 import re
 import urllib.request
-import xml.etree.ElementTree as ET
+import xml.etree.ElementTree as et
 from functools import cmp_to_key
 from urllib.parse import quote
 
@@ -112,6 +112,7 @@ def compare_versions(first, second):
     )
 
 
+
 def version_satisfies(version, version_range):
     version_range = version_range.strip()
 
@@ -124,35 +125,31 @@ def version_satisfies(version, version_range):
                 f"Invalid NuGet version range: {version_range}"
             )
 
-        content = version_range[1:-1]
-
-        if "," not in content:
-            if version_range[0] != "[" or version_range[-1] != "]":
-                return False
-
-            return compare_versions(version, content.strip()) == 0
-
-        lower, upper = content.split(",", 1)
-
-        if lower.strip():
-            result = compare_versions(version, lower.strip())
-
-            if result < 0 or (
-                result == 0 and version_range[0] == "("
-            ):
-                return False
-
-        if upper.strip():
-            result = compare_versions(version, upper.strip())
-
-            if result > 0 or (
-                result == 0 and version_range[-1] == ")"
-            ):
-                return False
-
-        return True
+        return version_in_range(version, version_range)
 
     return compare_versions(version, version_range) >= 0
+
+
+def get_matching_versions(versions, version_range):
+    allow_prerelease = (
+        "-" in version_range
+        and version_range != "Not specified"
+    )
+
+    candidates = []
+
+    for version in versions:
+        if not allow_prerelease and "-" in version:
+            continue
+
+        try:
+            if version_satisfies(version, version_range):
+                candidates.append(version)
+        except ValueError:
+            continue
+
+    return candidates
+
 
 
 def resolve_dependency_version(
@@ -167,23 +164,7 @@ def resolve_dependency_version(
             f"No published versions found for package {package_id}"
         )
 
-    allow_prerelease = (
-        "-" in version_range
-        and version_range != "Not specified"
-    )
-
-    candidates = []
-
-    for version in versions:
-        try:
-            if not allow_prerelease and "-" in version:
-                continue
-
-            if version_satisfies(version, version_range):
-                candidates.append(version)
-
-        except ValueError:
-            continue
+    candidates = get_matching_versions(versions, version_range)
 
     if not candidates:
         raise ValueError(
@@ -192,8 +173,100 @@ def resolve_dependency_version(
         )
 
     candidates.sort(key=cmp_to_key(compare_versions))
-
     return candidates[0]
+
+
+
+def check_lower_bound(version, lower, inclusive):
+    if not lower:
+        return True
+
+    result = compare_versions(version, lower)
+    return result > 0 or (result == 0 and inclusive)
+
+
+def check_upper_bound(version, upper, inclusive):
+    if not upper:
+        return True
+
+    result = compare_versions(version, upper)
+    return result < 0 or (result == 0 and inclusive)
+
+
+def version_in_range(version, version_range):
+    content = version_range[1:-1]
+
+    if "," not in content:
+        if version_range != f"[{content}]":
+            return False
+
+        return compare_versions(version, content.strip()) == 0
+
+    lower, upper = content.split(",", 1)
+
+    return (
+        check_lower_bound(
+            version, lower.strip(), version_range[0] == "["
+        )
+        and check_upper_bound(
+            version, upper.strip(), version_range[-1] == "]"
+        )
+    )
+
+
+def find_child(element, name):
+    for child in element:
+        if child.tag.split("}")[-1] == name:
+            return child
+    return None
+
+
+def parse_dependency_element(element, framework):
+    dependency_id = element.get("id")
+
+    if not dependency_id:
+        return None
+
+    return {
+        "id": dependency_id,
+        "version": element.get("version", "Not specified"),
+        "framework": framework
+    }
+
+
+def parse_dependency_group(group):
+    framework = group.get("targetFramework", "All")
+    dependencies = []
+
+    for element in group:
+        if element.tag.split("}")[-1] != "dependency":
+            continue
+
+        dependency = parse_dependency_element(element, framework)
+
+        if dependency:
+            dependencies.append(dependency)
+
+    return dependencies
+
+
+def parse_dependencies(dependencies_element):
+    dependencies = []
+
+    for element in dependencies_element:
+        tag_name = element.tag.split("}")[-1]
+
+        if tag_name == "dependency":
+            dependency = parse_dependency_element(element, "All")
+
+            if dependency:
+                dependencies.append(dependency)
+
+        elif tag_name == "group":
+            dependencies.extend(parse_dependency_group(element))
+
+    return dependencies
+
 
 
 def get_direct_dependencies(repository_url, package_id, version):
@@ -211,15 +284,7 @@ def get_direct_dependencies(repository_url, package_id, version):
         f"{package_name}.nuspec"
     )
 
-    nuspec_content = download_text(nuspec_url)
-    root = ET.fromstring(nuspec_content)
-
-    def find_child(element, name):
-        for child in element:
-            if child.tag.split("}")[-1] == name:
-                return child
-        return None
-
+    root = et.fromstring(download_text(nuspec_url))
     metadata = find_child(root, "metadata")
 
     if metadata is None:
@@ -232,41 +297,4 @@ def get_direct_dependencies(repository_url, package_id, version):
     if dependencies_element is None:
         return []
 
-    dependencies = []
-
-    for element in dependencies_element:
-        tag_name = element.tag.split("}")[-1]
-
-        if tag_name == "dependency":
-            dependency_id = element.get("id")
-            dependency_version = element.get(
-                "version", "Not specified"
-            )
-
-            if dependency_id:
-                dependencies.append({
-                    "id": dependency_id,
-                    "version": dependency_version,
-                    "framework": "All"
-                })
-
-        elif tag_name == "group":
-            framework = element.get("targetFramework", "All")
-
-            for dependency in element:
-                if dependency.tag.split("}")[-1] != "dependency":
-                    continue
-
-                dependency_id = dependency.get("id")
-                dependency_version = dependency.get(
-                    "version", "Not specified"
-                )
-
-                if dependency_id:
-                    dependencies.append({
-                        "id": dependency_id,
-                        "version": dependency_version,
-                        "framework": framework
-                    })
-
-    return dependencies
+    return parse_dependencies(dependencies_element)
