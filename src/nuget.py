@@ -66,6 +66,33 @@ def parse_version(version):
 
     return numbers, prerelease
 
+def compare_version_parts(first_part, second_part):
+    first_numeric = first_part.isdigit()
+    second_numeric = second_part.isdigit()
+
+    if first_numeric and second_numeric:
+        first_value = int(first_part)
+        second_value = int(second_part)
+        return (first_value > second_value) - (
+            first_value < second_value
+        )
+
+    if first_numeric != second_numeric:
+        return -1 if first_numeric else 1
+
+    return (first_part > second_part) - (
+        first_part < second_part
+    )
+
+
+def compare_prerelease(first_pre, second_pre):
+    for first_part, second_part in zip(first_pre, second_pre):
+        if first_part != second_part:
+            return compare_version_parts(first_part, second_part)
+
+    return (len(first_pre) > len(second_pre)) - (
+        len(first_pre) < len(second_pre)
+    )
 
 def compare_versions(first, second):
     first_numbers, first_pre = parse_version(first)
@@ -76,41 +103,13 @@ def compare_versions(first, second):
             first_numbers < second_numbers
         )
 
-    if first_pre is None and second_pre is None:
-        return 0
-
     if first_pre is None:
-        return 1
+        return 0 if second_pre is None else 1
 
     if second_pre is None:
         return -1
 
-    for first_part, second_part in zip(first_pre, second_pre):
-        if first_part == second_part:
-            continue
-
-        first_numeric = first_part.isdigit()
-        second_numeric = second_part.isdigit()
-
-        if first_numeric and second_numeric:
-            return (int(first_part) > int(second_part)) - (
-                int(first_part) < int(second_part)
-            )
-
-        if first_numeric:
-            return -1
-
-        if second_numeric:
-            return 1
-
-        return (first_part > second_part) - (
-            first_part < second_part
-        )
-
-    return (len(first_pre) > len(second_pre)) - (
-        len(first_pre) < len(second_pre)
-    )
-
+    return compare_prerelease(first_pre, second_pre)
 
 
 def version_satisfies(version, version_range):
